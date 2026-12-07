@@ -88,7 +88,7 @@ public abstract class PagedGui extends SimpleGui implements PageAware {
 
     @Override
     public void setPage(int page) {
-        this.page = Mth.clamp(page, 0, getPageAmount());
+        this.page = Math.clamp(page, 0, getPageAmount());
     }
 
     @Override

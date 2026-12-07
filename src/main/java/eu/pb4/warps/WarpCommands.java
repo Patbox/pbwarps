@@ -1,8 +1,6 @@
 package eu.pb4.warps;
 
 import com.mojang.brigadier.CommandDispatcher;
-import com.mojang.brigadier.arguments.IntegerArgumentType;
-import com.mojang.brigadier.arguments.StringArgumentType;
 import com.mojang.brigadier.builder.RequiredArgumentBuilder;
 import com.mojang.brigadier.context.CommandContext;
 import com.mojang.brigadier.exceptions.CommandSyntaxException;
@@ -17,19 +15,18 @@ import net.minecraft.ChatFormatting;
 import net.minecraft.commands.CommandBuildContext;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
-import net.minecraft.commands.SharedSuggestionProvider;
-import net.minecraft.commands.arguments.CompoundTagArgument;
-import net.minecraft.commands.arguments.DimensionArgument;
-import net.minecraft.commands.arguments.EntityArgument;
-import net.minecraft.commands.arguments.IdentifierArgument;
+import net.minecraft.commands.arguments.*;
 import net.minecraft.commands.arguments.coordinates.RotationArgument;
 import net.minecraft.commands.arguments.coordinates.Vec3Argument;
 import net.minecraft.commands.arguments.item.ItemArgument;
+import net.minecraft.commands.suggestions.SuggestionContext;
+import net.minecraft.commands.suggestions.SuggestionProviders;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.NbtOps;
 import net.minecraft.nbt.NbtUtils;
 import net.minecraft.network.chat.Component;
+import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.server.permissions.PermissionLevel;
 import net.minecraft.util.RandomSource;
 import java.util.Objects;
@@ -41,30 +38,30 @@ import static net.minecraft.commands.Commands.argument;
 import static net.minecraft.commands.Commands.literal;
 
 public class WarpCommands {
-    private static final SuggestionProvider<CommandSourceStack> WARP_ID_SUGGESTION_WITH_PREDICATE = (context, builder) -> {
-        var ctx = PredicateContext.of(context.getSource());
+    private static final SuggestionProvider<CommandSourceStack> WARP_ID_SUGGESTION_WITH_PREDICATE = SuggestionProviders.serverOnly((server ,context, builder) -> {
+        var ctx = context.getSource().entity() instanceof ServerPlayer player ? PredicateContext.of(player) : PredicateContext.of(server);
         for (var warp : WarpManager.get().warps()) {
             if (warp.id().startsWith(builder.getRemainingLowerCase()) && (warp.predicate().isEmpty() || warp.predicate().get().test(ctx).success())) {
                 builder.suggest(warp.id(), warp.name().text());
             }
         }
         return builder.buildFuture();
-    };
+    });
 
-    private static final SuggestionProvider<CommandSourceStack> WARP_ID_SUGGESTION = (context, builder) -> {
+    private static final SuggestionProvider<CommandSourceStack> WARP_ID_SUGGESTION = SuggestionProviders.serverOnly((server ,context, builder) -> {
         for (var warp : WarpManager.get().warps()) {
             if (warp.id().startsWith(builder.getRemainingLowerCase())) {
                 builder.suggest(warp.id().contains(" ") ? '"' + warp.id() + '"' : warp.id(), warp.name().text());
             }
         }
         return builder.buildFuture();
-    };
+    });
 
     public static void init(CommandDispatcher<CommandSourceStack> dispatcher, CommandBuildContext access, Commands.CommandSelection env) {
         dispatcher.register(literal("warp")
                 .requires(FabricPermissionBridge.require(id("command"), true))
                 .executes(WarpCommands::openWarpUi)
-                .then(argument("id", StringArgumentType.greedyString()).suggests(WARP_ID_SUGGESTION_WITH_PREDICATE)
+                .then(argument("id", StringArgument.greedyString()).suggests(WARP_ID_SUGGESTION_WITH_PREDICATE)
                         .executes(WarpCommands::warpTeleportSelf)
                 )
         );
@@ -82,13 +79,13 @@ public class WarpCommands {
                 .requires(FabricPermissionBridge.require(id("warps_command"), true))
                 .then(literal("create")
                         .requires(FabricPermissionBridge.require(id("create"), PermissionLevel.GAMEMASTERS))
-                        .then(argument("id", StringArgumentType.string())
+                        .then(argument("id", StringArgument.string())
                                 .executes(WarpCommands::createWarp)
-                                .then(argument("name", StringArgumentType.string())
+                                .then(argument("name", StringArgument.string())
                                         .executes(WarpCommands::createWarp)
                                         .then(createPosition.get())
                                         .then(
-                                                argument("icon", ItemArgument.item(access))
+                                                argument("icon", ItemArgument.item())
                                                         .executes(WarpCommands::createWarp)
                                                         .then(createPosition.get())
                                         )
@@ -98,11 +95,11 @@ public class WarpCommands {
                 )
                 .then(literal("modify")
                         .requires(FabricPermissionBridge.require(id("modify"), PermissionLevel.GAMEMASTERS))
-                        .then(argument("id", StringArgumentType.string())
+                        .then(argument("id", StringArgument.string())
                                 .suggests(WARP_ID_SUGGESTION)
                                 .then(literal("name")
                                         .requires(FabricPermissionBridge.require(id("modify/name"), PermissionLevel.GAMEMASTERS))
-                                        .then(argument("name", StringArgumentType.greedyString()).executes(WarpCommands::setName))
+                                        .then(argument("name", StringArgument.greedyString()).executes(WarpCommands::setName))
                                 )
                                 .then(literal("position")
                                         .requires(FabricPermissionBridge.require(id("modify/position"), PermissionLevel.GAMEMASTERS))
@@ -119,17 +116,17 @@ public class WarpCommands {
                                 )
                                 .then(literal("icon")
                                         .requires(FabricPermissionBridge.require(id("modify/icon"), PermissionLevel.GAMEMASTERS))
-                                        .then(argument("icon", ItemArgument.item(access)).executes(WarpCommands::setIcon))
+                                        .then(argument("icon", ItemArgument.item()).executes(WarpCommands::setIcon))
                                 )
                                 .then(literal("priority")
                                         .requires(FabricPermissionBridge.require(id("modify/priority"), PermissionLevel.GAMEMASTERS))
-                                        .then(argument("priority", IntegerArgumentType.integer()).executes(WarpCommands::setPriority))
+                                        .then(argument("priority", IntegerArgument.integer()).executes(WarpCommands::setPriority))
                                 )
                                 .then(literal("predicate")
                                         .requires(FabricPermissionBridge.require(id("modify/predicate"), PermissionLevel.GAMEMASTERS))
                                         .then(literal("clear").executes(WarpCommands::clearPredicate))
                                         .then(argument("predicate_type", IdentifierArgument.id())
-                                                .suggests((context, builder) -> SharedSuggestionProvider.suggestResource(PredicateRegistryAccessor.getCODECS().keySet(), builder))
+                                                .suggests(SuggestionProviders.serverOnly((_, ctx, builder) -> SuggestionContext.suggestResource(PredicateRegistryAccessor.getCODECS().keySet(), builder)))
                                                 .executes(WarpCommands::setPredicate)
                                                 .then(argument("data", CompoundTagArgument.compoundTag())
                                                         .executes(WarpCommands::setPredicate)
@@ -141,14 +138,14 @@ public class WarpCommands {
                 )
                 .then(literal("remove")
                         .requires(FabricPermissionBridge.require(id("remove"), PermissionLevel.GAMEMASTERS))
-                        .then(argument("id", StringArgumentType.string())
+                        .then(argument("id", StringArgument.string())
                                 .suggests(WARP_ID_SUGGESTION)
                                 .executes(WarpCommands::removeWarp)
                         )
                 )
                 .then(literal("teleport")
                         .requires(FabricPermissionBridge.require(id("teleport"), PermissionLevel.GAMEMASTERS))
-                        .then(argument("id", StringArgumentType.string())
+                        .then(argument("id", StringArgument.string())
                                 .suggests(WARP_ID_SUGGESTION)
                                 .executes(WarpCommands::warpTeleportSelfUnrestricted)
                                 .then(argument("entity", EntityArgument.entities())
@@ -159,7 +156,7 @@ public class WarpCommands {
                 )
                 .then(literal("info")
                         .requires(FabricPermissionBridge.require(id("info"), PermissionLevel.GAMEMASTERS))
-                        .then(argument("id", StringArgumentType.string())
+                        .then(argument("id", StringArgument.string())
                                 .suggests(WARP_ID_SUGGESTION)
                                 .executes(WarpCommands::showInfo)
                         )
@@ -169,7 +166,7 @@ public class WarpCommands {
     }
 
     private static int showInfo(CommandContext<CommandSourceStack> context) {
-        var id = StringArgumentType.getString(context, "id");
+        var id = StringArgument.getString(context, "id");
         var warp = WarpManager.get().get(id);
         if (warp == null) {
             context.getSource().sendSystemMessage(Component.translatable("command.pbwarps.invalid_warp", id).withStyle(ChatFormatting.RED));
@@ -184,14 +181,14 @@ public class WarpCommands {
         if (warp.predicate().isPresent()) {
             context.getSource().sendSystemMessage(Component.translatable("command.pbwarps.info.predicate_type", warp.predicate().get().identifier().toString()));
             context.getSource().sendSystemMessage(Component.translatable("command.pbwarps.info.predicate_data", NbtUtils.toPrettyComponent(
-                    warp.predicate().get().codec().codec().encodeStart(context.getSource().registryAccess().createSerializationContext(NbtOps.INSTANCE), warp.predicate().get()).getOrThrow()
+                    warp.predicate().get().codec().codec().encodeStart(context.getSource().holderLookups().createSerializationContext(NbtOps.INSTANCE), warp.predicate().get()).getOrThrow()
             )));
         }
         return 1;
     }
 
     private static int clearPredicate(CommandContext<CommandSourceStack> context) {
-        var id = StringArgumentType.getString(context, "id");
+        var id = StringArgument.getString(context, "id");
         if (WarpManager.get().updateWarp(id, x -> x.withPredicate(null))) {
             context.getSource().sendSystemMessage(Component.translatable("command.pbwarps.modify.predicate.clear", id));
             return 1;
@@ -202,7 +199,7 @@ public class WarpCommands {
     }
 
     private static int setPredicate(CommandContext<CommandSourceStack> context) {
-        var id = StringArgumentType.getString(context, "id");
+        var id = StringArgument.getString(context, "id");
         var type = IdentifierArgument.getId(context, "predicate_type");
         var codec = PredicateRegistry.getCodec(type);
         if (codec == null) {
@@ -216,11 +213,11 @@ public class WarpCommands {
         } catch (Throwable ignored) {
         }
 
-        var predicate = codec.codec().decode(context.getSource().registryAccess().createSerializationContext(NbtOps.INSTANCE), data);
+        var predicate = codec.codec().decode(context.getSource().holderGetters().createSerializationContext(NbtOps.INSTANCE), data);
         if (predicate.isError()) {
             var alt = new CompoundTag();
             alt.put("value", data);
-            var maybe = codec.codec().decode(context.getSource().registryAccess().createSerializationContext(NbtOps.INSTANCE), alt);
+            var maybe = codec.codec().decode(context.getSource().holderLookups().createSerializationContext(NbtOps.INSTANCE), alt);
             if (maybe.isSuccess()) {
                 predicate = maybe;
             }
@@ -243,7 +240,7 @@ public class WarpCommands {
     }
 
     private static int removeWarp(CommandContext<CommandSourceStack> context) {
-        var id = StringArgumentType.getString(context, "id");
+        var id = StringArgument.getString(context, "id");
 
         if (WarpManager.get().removeWarp(id)) {
             context.getSource().sendSystemMessage(Component.translatable("command.pbwarps.remove", id));
@@ -255,7 +252,7 @@ public class WarpCommands {
     }
 
     private static int setIcon(CommandContext<CommandSourceStack> context) throws CommandSyntaxException {
-        var id = StringArgumentType.getString(context, "id");
+        var id = StringArgument.getString(context, "id");
         var icon = ItemArgument.getItem(context, "icon").createItemStack(1);
 
         if (WarpManager.get().updateWarp(id, x -> x.withIcon(icon))) {
@@ -268,7 +265,7 @@ public class WarpCommands {
     }
 
     private static int setPosition(CommandContext<CommandSourceStack> context) {
-        var id = StringArgumentType.getString(context, "id");
+        var id = StringArgument.getString(context, "id");
         var target = getTarget(context);
 
         if (WarpManager.get().updateWarp(id, x -> x.withTarget(target))) {
@@ -281,8 +278,8 @@ public class WarpCommands {
     }
 
     private static int setName(CommandContext<CommandSourceStack> context) {
-        var id = StringArgumentType.getString(context, "id");
-        var name = StringArgumentType.getString(context, "name");
+        var id = StringArgument.getString(context, "id");
+        var name = StringArgument.getString(context, "name");
 
         if (WarpManager.get().updateWarp(id, x -> x.withName(name))) {
             context.getSource().sendSystemMessage(Component.translatable("command.pbwarps.modify.name", id, Objects.requireNonNull(WarpManager.get().get(id)).name().text()));
@@ -294,8 +291,8 @@ public class WarpCommands {
     }
 
     private static int setPriority(CommandContext<CommandSourceStack> context) {
-        var id = StringArgumentType.getString(context, "id");
-        var priority = IntegerArgumentType.getInteger(context, "priority");
+        var id = StringArgument.getString(context, "id");
+        var priority = IntegerArgument.getInteger(context, "priority");
 
         if (WarpManager.get().updateWarp(id, x -> x.withPriority(priority))) {
             context.getSource().sendSystemMessage(Component.translatable("command.pbwarps.modify.priority", id, Objects.requireNonNull(WarpManager.get().get(id)).name().text()));
@@ -307,7 +304,7 @@ public class WarpCommands {
     }
 
     private static int createWarp(CommandContext<CommandSourceStack> context) {
-        var id = StringArgumentType.getString(context, "id");
+        var id = StringArgument.getString(context, "id");
         var target = getTarget(context);
 
         var icon = BuiltInRegistries.ITEM.getRandom(RandomSource.create()).orElseThrow().value().getDefaultInstance();
@@ -321,7 +318,7 @@ public class WarpCommands {
 
 
         try {
-            warp = warp.withName(StringArgumentType.getString(context, "name"));
+            warp = warp.withName(StringArgument.getString(context, "name"));
         } catch (Throwable ignored) {}
 
         if (WarpManager.get().addWarp(warp)) {
@@ -358,7 +355,7 @@ public class WarpCommands {
     }
 
     private static int warpTeleportSelf(CommandContext<CommandSourceStack> context) throws CommandSyntaxException {
-        var id = StringArgumentType.getString(context, "id");
+        var id = StringArgument.getString(context, "id");
         var warp = WarpManager.get().get(id);
         if (warp != null && warp.canUse(context.getSource())) {
             warp.handleTeleport(context.getSource().getEntityOrException());
@@ -370,7 +367,7 @@ public class WarpCommands {
     }
 
     private static int warpTeleportSelfUnrestricted(CommandContext<CommandSourceStack> context) throws CommandSyntaxException {
-        var id = StringArgumentType.getString(context, "id");
+        var id = StringArgument.getString(context, "id");
         var warp = WarpManager.get().get(id);
         if (warp != null) {
             warp.handleTeleport(context.getSource().getEntityOrException());
@@ -382,7 +379,7 @@ public class WarpCommands {
     }
 
     private static int warpTeleportOthers(CommandContext<CommandSourceStack> context) throws CommandSyntaxException {
-        var id = StringArgumentType.getString(context, "id");
+        var id = StringArgument.getString(context, "id");
         var entities = EntityArgument.getEntities(context, "entity");
         var warp = WarpManager.get().get(id);
         if (warp != null) {
